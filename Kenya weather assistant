@@ -1,0 +1,245 @@
+import requests
+from openai import OpenAI
+
+# --- City coordinates for Open-Meteo API ---
+# Each city maps to its latitude and longitude
+CITIES = {
+    "Nairobi":  {"lat": -1.2921,  "lon": 36.8219},
+    "Mombasa":  {"lat": -4.0435,  "lon": 39.6682},
+    "Kisumu":   {"lat": -0.1022,  "lon": 34.7617},
+    "Nakuru":   {"lat": -0.3031,  "lon": 36.0800},
+    "Eldoret":  {"lat":  0.5143,  "lon": 35.2698},
+    "Nyeri":    {"lat": -0.4167,  "lon": 36.9500},
+    "Garissa":  {"lat": -0.4532,  "lon": 39.6461},
+    "Malindi":  {"lat": -3.2175,  "lon": 40.1169},
+    "Thika":    {"lat": -1.0332,  "lon": 37.0693},
+    "Kitale":   {"lat":  1.0154,  "lon": 35.0062},
+    "Kisii":    {"lat": -0.6817,  "lon": 34.7667},
+}
+
+# --- WMO weather condition codes from Open-Meteo ---
+# Maps numeric codes to human-readable descriptions
+WEATHER_CODES = {
+    0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Foggy", 48: "Icy fog", 51: "Light drizzle", 53: "Moderate drizzle",
+    55: "Dense drizzle", 61: "Slight rain", 63: "Moderate rain", 65: "Heavy rain",
+    71: "Slight snow", 73: "Moderate snow", 75: "Heavy snow",
+    80: "Slight showers", 81: "Moderate showers", 82: "Violent showers",
+    95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with heavy hail",
+}
+
+def show_welcome():
+    """Prints the welcome banner when the program starts."""
+    print("=" * 50)
+    print("   🇰🇪  KENYA WEATHER ASSISTANT")
+    print("   Live weather + AI insights for Kenyan cities")
+    print("=" * 50)
+
+def show_cities():
+    """Prints the numbered list of available cities."""
+    print("\nAvailable cities:")
+    for i, city in enumerate(CITIES, start=1):  # start=1 so list begins at 1
+        print(f"  [{i}] {city}")
+
+def pick_city(prompt="Select a city (enter name): "):
+    """
+    Asks the user to type a city name and validates it.
+    Keeps asking until a valid city is entered.
+    """
+    show_cities()
+    while True:
+        choice = input(f"\n{prompt}").strip().title()  # .title() handles capitalisation
+        if choice in CITIES:
+            return choice
+        print(f"  '{choice}' not found. Please try again.")
+
+def fetch_weather(city):
+    """
+    Calls the Open-Meteo API for the given city.
+    Returns a dictionary of weather data, or None if the call fails.
+    """
+    coords = CITIES[city]  # get lat/lon for this city
+    url = (
+        f"https://api.open-meteo.com/v1/forecast"
+        f"?latitude={coords['lat']}&longitude={coords['lon']}"
+        f"&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
+        f"wind_speed_10m,weather_code"
+        f"&daily=sunrise,sunset"
+        f"&timezone=Africa%2FNairobi"  # always use Nairobi time
+    )
+    response = requests.get(url)  # make the HTTP request
+    data = response.json()        # parse JSON response
+
+    current = data["current"]     # pull out current conditions block
+    daily   = data["daily"]       # pull out daily block for sunrise/sunset
+
+    # Build and return a clean dictionary
+    return {
+        "city":        city,
+        "temp":        current["temperature_2m"],
+        "feels_like":  current["apparent_temperature"],
+        "humidity":    current["relative_humidity_2m"],
+        "wind_speed":  current["wind_speed_10m"],
+        "condition":   WEATHER_CODES.get(current["weather_code"], "Unknown"),
+        "sunrise":     daily["sunrise"][0].split("T")[1],  # extract time part only
+        "sunset":      daily["sunset"][0].split("T")[1],
+    }
+
+def display_weather(w):
+    """
+    Prints a formatted weather report for a city.
+    w is the dictionary returned by fetch_weather().
+    """
+    print(f"\n{'=' * 50}")
+    print(f"  Weather Report — {w['city']}")
+    print(f"{'=' * 50}")
+    print(f"  Condition   : {w['condition']}")
+    print(f"  Temperature : {w['temp']}°C  (feels like {w['feels_like']}°C)")
+    print(f"  Humidity    : {w['humidity']}%")
+    print(f"  Wind Speed  : {w['wind_speed']} km/h")
+    print(f"  Sunrise     : {w['sunrise']}")
+    print(f"  Sunset      : {w['sunset']}")
+    print(f"{'=' * 50}")
+
+def weather_to_text(w):
+    """
+    Converts a weather dictionary into a plain English summary
+    to pass to ChatGPT as context.
+    """
+    return (
+        f"{w['city']}: {w['condition']}, {w['temp']}°C "
+        f"(feels like {w['feels_like']}°C), humidity {w['humidity']}%, "
+        f"wind {w['wind_speed']} km/h."
+    )
+
+def get_ai_advice(w):
+    """
+    Mode 2 — asks ChatGPT for practical advice based on
+    live weather data and a category chosen by the user.
+    """
+    # Advice categories the user can choose from
+    categories = {
+        "1": "what to wear today",
+        "2": "travel conditions and road safety",
+        "3": "farming and agriculture advice",
+        "4": "outdoor activity suitability",
+    }
+
+    print("\nWhat kind of advice do you need?")
+    for key, label in categories.items():
+        print(f"  [{key}] {label.capitalize()}")  # print each option
+
+    cat_choice = input("\nEnter choice (1-4): ").strip()
+    category   = categories.get(cat_choice, "general weather advice")  # fallback if invalid
+
+    weather_summary = weather_to_text(w)  # turn weather dict into a sentence
+
+    # Build the prompt we'll send to ChatGPT
+    prompt = (
+        f"Current weather in {w['city']}, Kenya: {weather_summary}\n\n"
+        f"Give practical, specific advice about: {category}. "
+        f"Keep it concise, friendly, and relevant to someone in Kenya."
+    )
+
+    client   = OpenAI()  # initialise client — token already set by Code in Place
+    response = client.chat.completions.create(
+        model    = "gpt-3.5-turbo",  # fast and cost-efficient model
+        messages = [
+            {"role": "system", "content": "You are a helpful Kenyan weather assistant."},
+            {"role": "user",   "content": prompt},
+        ],
+        max_tokens = 300,  # keep responses concise
+    )
+
+    advice = response.choices[0].message.content  # extract the AI's reply
+    print(f"\n--- AI Advice for {w['city']} ---")
+    print(advice)
+    print("-" * 40)
+
+def compare_cities():
+    """
+    Mode 3 — fetches weather for two cities, shows them
+    side by side, then asks ChatGPT to summarise the difference.
+    """
+    print("\n--- Compare Two Cities ---")
+    print("Select FIRST city:")
+    city1 = pick_city("First city: ")
+
+    print("\nSelect SECOND city:")
+    city2 = pick_city("Second city: ")
+
+    # Fetch live weather for both
+    w1 = fetch_weather(city1)
+    w2 = fetch_weather(city2)
+
+    # Side-by-side comparison table
+    print(f"\n{'=' * 50}")
+    print(f"  {'':20} {city1:>12}  {city2:>12}")
+    print(f"{'=' * 50}")
+    print(f"  {'Condition':20} {w1['condition']:>12}  {w2['condition']:>12}")
+    print(f"  {'Temperature (°C)':20} {w1['temp']:>12}  {w2['temp']:>12}")
+    print(f"  {'Feels Like (°C)':20} {w1['feels_like']:>12}  {w2['feels_like']:>12}")
+    print(f"  {'Humidity (%)':20} {w1['humidity']:>12}  {w2['humidity']:>12}")
+    print(f"  {'Wind (km/h)':20} {w1['wind_speed']:>12}  {w2['wind_speed']:>12}")
+    print(f"{'=' * 50}")
+
+    # Ask ChatGPT to summarise the comparison in plain English
+    prompt = (
+        f"Compare the weather in these two Kenyan cities:\n"
+        f"{weather_to_text(w1)}\n"
+        f"{weather_to_text(w2)}\n\n"
+        f"Summarise which city has better conditions today and why, "
+        f"in 3-4 sentences. Be practical and conversational."
+    )
+
+    client   = OpenAI()
+    response = client.chat.completions.create(
+        model    = "gpt-3.5-turbo",
+        messages = [
+            {"role": "system", "content": "You are a helpful Kenyan weather assistant."},
+            {"role": "user",   "content": prompt},
+        ],
+        max_tokens = 200,
+    )
+
+    summary = response.choices[0].message.content
+    print(f"\n--- AI Summary ---")
+    print(summary)
+    print("-" * 40)
+
+def main():
+    """Main function — shows menu and routes to each mode."""
+    show_welcome()
+
+    while True:  # keep showing menu until user quits
+        print("\nMain Menu:")
+        print("  [1] Weather report for a city")
+        print("  [2] AI weather advice for a city")
+        print("  [3] Compare weather in two cities")
+        print("  [4] Quit")
+
+        choice = input("\nEnter choice (1-4): ").strip()
+
+        if choice == "1":
+            city = pick_city()
+            w    = fetch_weather(city)
+            display_weather(w)
+
+        elif choice == "2":
+            city = pick_city()
+            w    = fetch_weather(city)
+            display_weather(w)   # show weather first, then AI advice
+            get_ai_advice(w)
+
+        elif choice == "3":
+            compare_cities()
+
+        elif choice == "4":
+            print("\nGoodbye! Stay weather-ready. 🇰🇪")
+            break  # exit the while loop and end the program
+
+        else:
+            print("  Invalid choice. Please enter 1, 2, 3, or 4.")
+
+if __name__ == "__main__":
+    main()
